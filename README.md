@@ -1,63 +1,61 @@
-# Digispark RC - VAPT Capstone Project
+# Digispark RC — VAPT Lab Simulation
 
-**Disclaimer:** This repository contains tools and scripts developed strictly for educational purposes as part of a Vulnerability Assessment and Penetration Testing (VAPT) course. Do not use these tools on systems or networks for which you do not have explicit authorization.
+> **Educational & authorized lab use only.** Built for a 6th-semester Vulnerability Assessment and Penetration Testing (VAPT) capstone to study unauthorized USB peripheral risks, staging, persistence, and HTTP exfiltration in a controlled environment. Do not run on systems without explicit written permission.
 
 ## Overview
 
-This repository contains the source code for a 3rd-year, 6th-semester capstone project in Vulnerability Assessment and Penetration Testing. The project demonstrates a complete data exfiltration lifecycle. It shows how a payload can establish a connection, download a secondary executable, maintain persistence, and exfiltrate specific local files (in this case, SSH keys) back to a control server.
+A three-stage lab simulation demonstrating the post-insertion data exfiltration lifecycle against a Windows test machine:
 
-## Project Architecture
+```mermaid
+flowchart LR
+    T[Windows Lab Host] -->|1. GET /client.exe| S[receiver.py<br/>Python HTTP C2]
+    S -->|Serves binary + creates Scheduled Task| T
+    T -->|2. In-memory zip of test .ssh dir| T
+    T -->|3. HTTP POST archive| S
+```
 
-The attack simulation consists of three main components working together:
+## Components
 
-1.  **Command and Control (C2) Server:** A Python-based server that hosts the secondary payload and listens for incoming stolen data.
-2.  **Initial Payload (Stager):** A PowerShell script that runs on the target machine, downloads the main executable, and sets up a Windows Scheduled Task so the program runs repeatedly.
-3.  **Data Exfiltration Client:** A compiled C program that silently compresses the user's `.ssh` directory and uploads the resulting ZIP archive to the C2 server.
+| File | Role |
+|---|---|
+| `receiver.py` | Python HTTP server that serves `client.exe` on `GET`, accepts uploaded archives on `POST`, and formats terminal logs with `rich`. |
+| `payload.ps1` | Initial PowerShell stager with retry logic; downloads `client.exe`, executes it, and registers a Windows Scheduled Task for persistence. |
+| `reverse_shell.c` | Source for `client.exe` (acts as an exfiltration client rather than an interactive shell). Locates `.ssh`, compresses its contents in memory, and uploads the ZIP over HTTP POST. |
+| `test.ps1` | Minimal helper script showing the expected server response format. |
 
-## File Descriptions
-
-* **`receiver.py`**: A Python HTTP server. It serves two purposes: it allows the target to download `client.exe` via a GET request, and it receives the exfiltrated ZIP files via a POST request. It uses the `rich` library to display a clear, formatted log of received data in the terminal.
-* **`payload.ps1`**: The initial script executed on the target. It attempts to download `client.exe` from the Python server with built-in retry logic. Once downloaded, it executes the file silently and registers a scheduled task for persistence.
-* **`reverse_shell.c`**: The source code for `client.exe`. Despite the name, it functions as an exfiltration tool rather than a standard shell. When run, it executes a PowerShell command in memory to locate the `.ssh` folder, compress its contents into a ZIP archive, and upload it to the server.
-* **`test.ps1`**: A minor test file indicating the expected server response format.
-
-## Setup and Usage
+## Lab Setup
 
 ### Prerequisites
+- Python 3.x and `rich` (`pip install rich`) on the lab controller
+- GCC / MinGW on Windows (or cross-compiler) to build `client.exe`
+- Isolated Windows test VM with host-only networking
 
-* Python 3.x installed on the attacker machine.
-* The Python `rich` library installed (`pip install rich`).
-* A C compiler (like GCC or MinGW) to compile the executable.
-* A target machine running Windows (for the PowerShell scripts and executable).
+### 1. Build the Client
+Update `DEFAULT_IP` in `reverse_shell.c` to your isolated lab controller IP, then compile:
 
-### Step 1: Configuration and Compilation
+```bash
+gcc reverse_shell.c -o client.exe
+```
 
-1.  Open `reverse_shell.c` in a text editor.
-2.  Change the `DEFAULT_IP` to the IP address of the machine that will run `receiver.py`.
-3.  Compile the C program into an executable named `client.exe`. If using GCC, the command is:
-    ```bash
-    gcc reverse_shell.c -o client.exe
-    ```
+### 2. Start the Lab Receiver
+Place `client.exe` alongside `receiver.py` and start the HTTP listener (default port `8080`):
 
-### Step 2: Starting the Server
+```bash
+python receiver.py
+```
 
-1.  Place the newly compiled `client.exe` in the same directory as `receiver.py`.
-2.  Start the receiver server:
-    ```bash
-    python receiver.py
-    ```
-    The server will start listening on port 8080 by default.
+### 3. Run in the Isolated Test VM
+Update `$clientUrl` in `payload.ps1` to match your controller address and execute in the lab VM to observe the staging, persistence task creation, and HTTP upload logs.
 
-### Step 3: Execution on the Target
+## Defensive Takeaways (Blue-Team Relevance)
 
-1.  Open `payload.ps1` and ensure the `$clientUrl` variable matches the IP address of your Python server.
-2.  Transfer `payload.ps1` to the target Windows machine.
-3.  Run the PowerShell script. It will download the client, execute the exfiltration routine, and send the data back to your Python server.
+Studying this chain maps directly to practical Windows detection and hardening controls:
+- **USB / Device Control:** Restrict unauthorized HID devices (e.g., BadUSB/ATtiny85) via endpoint policy or physical port controls.
+- **PowerShell Visibility:** Enable Script Block Logging (Event ID `4104`) and Constrained Language Mode to catch stagers and in-memory archiving.
+- **Persistence Monitoring:** Alert on unexpected `schtasks` / Scheduled Task creation (Event ID `4698`).
+- **Egress Filtering:** Monitor anomalous outbound HTTP POST uploads of archive files from user endpoints to unapproved internal/external hosts.
 
-## Features Demonstrated
+## Security Note
 
-* **File Transfer:** Serving binaries over HTTP.
-* **Persistence:** Creating scheduled tasks in Windows to maintain access.
-* **Data Compression:** Zipping directories dynamically in memory.
-* **Data Exfiltration:** Sending files out of a network via HTTP POST requests.
-* **Log Management:** Structuring server-side logging for incoming connections and data validation.
+- Plaintext HTTP is used strictly inside an isolated lab network for packet-inspection learning.
+- Prebuilt test artifacts (`client.exe`, `test.exe`) exist in the repository from the academic submission; compile from source yourself before any lab testing.
